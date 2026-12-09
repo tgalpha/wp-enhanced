@@ -1,3 +1,5 @@
+[![XERJ Corpus Hub contributor](https://hub.xerj.org/contributors/tgalpha/badge.svg)](https://hub.xerj.org/contributors/tgalpha)
+
 # wp-enhanced
 
 A wrapper around the Wwise `wp.py` helper that streamlines Premake, builds, packaging, deployment, and distribution of Wwise plug-ins.
