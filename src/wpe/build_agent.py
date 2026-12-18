@@ -38,8 +38,14 @@ class _CommandResult:
 class BuildAgent:
     def __init__(self):
         self._app = Flask('BuildAgent', static_folder=None)
+        # Resolved at start(): CLI explicit value > config.toml > default (see core.start_build_agent).
+        # Consumed by the /git_sync and /upload routes in later tickets.
+        self.remote_root = ''
+        self.keep = 3
 
-    def start(self, port: int):
+    def start(self, port: int, remote_root: str = '', keep: int = 3):
+        self.remote_root = remote_root
+        self.keep = keep
         self._app.add_url_rule('/git_sync', 'git_sync', self.git_sync, methods=['POST'])
         self._app.add_url_rule('/premake', 'premake', self.premake, methods=['POST'])
         self._app.add_url_rule('/build', 'build', self.build, methods=['POST'])
