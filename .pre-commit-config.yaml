@@ -1,0 +1,8 @@
+repos:
+  - repo: local
+    hooks:
+      - id: wpe-py-compile
+        name: py_compile all staged python files
+        entry: python -m py_compile
+        language: system
+        types: [python]
