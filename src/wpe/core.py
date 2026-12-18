@@ -21,7 +21,7 @@ from wpe.jb_run_manager import JbRunManager
 from wpe.deployment import Deployment
 from wpe import constants
 from wpe.build_agent import BuildAgent
-from wpe.global_config import GlobalConfig
+from wpe.global_config import GlobalConfig, ConfigKey
 
 
 class Session:
@@ -344,8 +344,18 @@ def config(args):
 
 
 def start_build_agent(args):
+    config = GlobalConfig()
+    # CLI explicit value > config.toml > default
+    remote_root = args.remoteRoot or config.get(ConfigKey.REMOTE_BUILD_ROOT) or ''
+    keep = args.keep if args.keep is not None else config.get(ConfigKey.REMOTE_BUILD_KEEP)
+    if not remote_root:
+        raise ValueError(
+            'remote-build-root is not configured. '
+            'Configure it either with the CLI argument `wpe ba --remote-root <dir>` '
+            'or with `wpe config set remote-build-root <dir>`.'
+        )
     build_agent = BuildAgent()
-    build_agent.start(args.port)
+    build_agent.start(args.port, remote_root=remote_root, keep=keep)
 
 
 def run_hook(args):

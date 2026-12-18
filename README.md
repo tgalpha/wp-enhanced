@@ -186,7 +186,14 @@ Use this when a platform must be built on another machine (typical case: **iOS**
 wpe build-agent
 # or: wpe ba
 # optional: wpe ba -p 5000   (default port is 5000)
+wpe ba --remote-root /path/to/remote-builds --keep 3
 ```
+
+- **`-p` / `--port`** (optional) — port to listen on, default `5000`.
+- **`--remote-root`** (required, one way or another) — root directory on the build machine where remote build sources are stored (git clones and uploaded archives). If you don't pass it on the command line, set it once with `wpe config set remote-build-root <dir>`; the agent fails to start when neither is configured.
+- **`--keep`** (optional) — how many uploaded archive directories to keep under the remote root (oldest are cleaned on upload); `0` disables cleanup. Default `3`; the same value can be set persistently with `wpe config set remote-build-keep <N>`.
+
+CLI arguments take precedence over `wpe config` values (`wpe config list` shows current settings).
 
 The process listens on `0.0.0.0` and the given port. Only use on trusted networks or behind a firewall; there is no built-in authentication.
 

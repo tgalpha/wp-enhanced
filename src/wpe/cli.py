@@ -91,6 +91,24 @@ def add_build_agent_parser(subparsers):
         default=5000,
         help='Port to run the build agent on.'
     )
+    subparser.add_argument(
+        '--remote-root',
+        type=str,
+        dest='remoteRoot',
+        required=False,
+        default='',
+        help='Root directory on this machine for remote build sources (git clones and uploaded archives). '
+             'Overrides `remote-build-root` in wpe config; one of the two must be set.'
+    )
+    subparser.add_argument(
+        '--keep',
+        type=int,
+        dest='keep',
+        required=False,
+        default=None,
+        help='Number of uploaded archive directories to keep in the remote root (oldest are cleaned on upload). '
+             'Default 3 (wpe config `remote-build-keep` when set); 0 disables cleanup.'
+    )
     subparser.set_defaults(func=core.start_build_agent)
 
 

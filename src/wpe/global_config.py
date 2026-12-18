@@ -8,12 +8,18 @@ import wpe.util as wpe_util
 
 class ConfigKey:
     USE_WSL_FOR_LINUX = 'use-wsl-for-linux'
+    REMOTE_BUILD_ROOT = 'remote-build-root'
+    REMOTE_BUILD_KEEP = 'remote-build-keep'
 
 
 @util.SingletonDecorator
 class GlobalConfig:
     _DEFAULT_CONFIG = {
         ConfigKey.USE_WSL_FOR_LINUX: False,
+        # Empty string (not None) so the str-typed key keeps working in all `wpe config` paths:
+        # set() passes str values through _convert_value_type, get()/list() show a plain string.
+        ConfigKey.REMOTE_BUILD_ROOT: '',
+        ConfigKey.REMOTE_BUILD_KEEP: 3,
     }
 
     def __init__(self):
