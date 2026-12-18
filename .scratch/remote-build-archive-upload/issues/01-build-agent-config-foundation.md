@@ -5,7 +5,7 @@ Claimed-at: 2026-12-18T09:17:54.343Z
 
 **阻塞于.** 无，可立即开始
 
-**状态.** claimed
+**状态.** resolved
 
 - [ ] wpe config 能 get/set/list 新键 remote-build-root 与 remote-build-keep
 - [ ] wpe ba 支持 --remote-root 与 --keep 参数，优先级 CLI > config.toml > 默认值
