@@ -5,7 +5,7 @@ Claimed-at: 2026-12-18T09:17:54.349Z
 
 **阻塞于.** 03
 
-**状态.** claimed
+**状态.** resolved
 
 - [ ] 快照 ZIP 不含 .git/、__pycache__/、*.tar.xz、.wpe/
 - [ ] 上传成功后打印构建机返回的 root
