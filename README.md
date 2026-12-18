@@ -145,6 +145,7 @@ Default parameter examples for new projects:
 | Deploy | `wpe d` | Deploy a packaged archive (see below) |
 | Clean | `wpe clean` | Remove deployed plug-in files from a destination project (see below) |
 | Build agent | `wpe ba` | HTTP service on a **build machine** for remote `premake` / `build` (see below) |
+| Upload | `wpe ul` | Snapshot the plugin project and upload it to a build agent via `/upload`; prints the landed project root (see below) |
 | Run hook | `wpe rh` | Run one `.wpe/hooks/<name>.py` with the same kwargs as automatic hooks (see [Hooks](#hooks)) |
 
 ### Deploy
@@ -197,13 +198,27 @@ CLI arguments take precedence over `wpe config` values (`wpe config list` shows 
 
 The process listens on `0.0.0.0` and the given port. Only use on trusted networks or behind a firewall; there is no built-in authentication.
 
-**HTTP API** (all routes are `POST` with `Content-Type: application/json`):
+**HTTP API** (JSON routes are `POST` with `Content-Type: application/json`):
 
-| Path | Body (JSON) | What it runs on the agent |
+| Path | Body | What it runs on the agent |
 |------|-------------|---------------------------|
 | `/git_sync` | `root`, `branch` | `git -C <root> fetch origin` then `git -C <root> reset --hard origin/<branch>` |
+| `/upload` | `multipart/form-data`, one ZIP file field named `archive` | Lands the ZIP into a server-generated `remote_<timestamp>/` dir under the remote root (rolling cleanup of older ones per `--keep`); the response `root` is that dir |
 | `/premake` | `root`, `platform` | `wpe p -r <root> -plt <platform>` |
 | `/build` | `root`, `platform`, `configuration` | `wpe b -r <root> -c <configuration> -plt <platform>` |
+
+### Upload (archive chain)
+
+`wpe ul` snapshots the current plugin project (entries relative to the project root, excluding `.git/`, `__pycache__/`, `*.tar.xz`, `.wpe/`) into a temp ZIP and multipart-POSTs it to `http://<host>:<port>/upload`. On success it prints the project root landed on the build machine — pass that root to `/premake` and `/build` (this is the alternative to `/git_sync` for uncommitted/unpushed local changes).
+
+```bash
+wpe ul                        # localhost:5000, current project
+wpe ul -H 192.168.1.42        # agent on another machine
+wpe ul -H my-mac -p 5001      # custom port
+# -r/--root works here like in wpe p / wpe b (project root, default: cwd)
+```
+
+A dirty working tree only prints a note (the upload continues); failures are reported distinctly: local packaging (zip) vs. transport (agent unreachable) vs. landing (agent answered but refused/failed to unpack).
 
 `root` must be the plug-in project root on the **build machine** (the tree that contains `PremakePlugin.lua`). Responses include `succeeded` and command output fields; non-success uses HTTP 500.
 

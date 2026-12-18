@@ -322,6 +322,36 @@ def add_jetbrains_run_config_parser(subparsers):
     subparser.set_defaults(func=core.add_jetbrains_run_config)
 
 
+def add_upload_parser(subparsers):
+    subparser = subparsers.add_parser(
+        'upload',
+        aliases=['ul'],
+        description='Snapshot the plugin project (zip, excluding .git/, __pycache__/, *.tar.xz, .wpe/) '
+                    'and upload it to a build agent; prints the project root landed on the build machine. '
+                    'That root is what /premake and /build should be pointed at.',
+    )
+    subparser.add_argument(
+        '-H',
+        '--host',
+        action='store',
+        type=str,
+        dest='host',
+        default='localhost',
+        required=False,
+        help='Build agent host address. Default value is localhost.'
+    )
+    subparser.add_argument(
+        '-p',
+        '--port',
+        type=int,
+        dest='port',
+        required=False,
+        default=5000,
+        help='Build agent port. Default value is 5000.'
+    )
+    subparser.set_defaults(func=core.upload)
+
+
 def add_run_hook_parser(subparsers):
     subparser = subparsers.add_parser(
         'run-hook',
@@ -388,6 +418,7 @@ def main(args=None):
     add_clean_parser(subparsers)
     add_build_agent_parser(subparsers)
     add_config_parser(subparsers)
+    add_upload_parser(subparsers)
     add_jetbrains_run_config_parser(subparsers)
     add_run_hook_parser(subparsers)
 

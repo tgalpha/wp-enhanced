@@ -20,6 +20,7 @@ from wpe.renamer import Renamer
 from wpe.jb_run_manager import JbRunManager
 from wpe.deployment import Deployment
 from wpe import constants
+from wpe import upload_client
 from wpe.build_agent import BuildAgent
 from wpe.global_config import GlobalConfig, ConfigKey
 
@@ -356,6 +357,15 @@ def start_build_agent(args):
         )
     build_agent = BuildAgent()
     build_agent.start(args.port, remote_root=remote_root, keep=keep)
+
+
+def upload(args):
+    session = Session.get(args)
+    logging.info(f'Upload snapshot of {session.pathMan.root} to build agent '
+                 f'{args.host}:{args.port}')
+    print(upload_client.upload_snapshot(root=session.pathMan.root,
+                                        host=args.host,
+                                        port=args.port))
 
 
 def run_hook(args):
