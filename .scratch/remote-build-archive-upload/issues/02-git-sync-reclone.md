@@ -5,7 +5,7 @@ Claimed-at: 2026-12-18T09:17:54.345Z
 
 **阻塞于.** 01
 
-**状态.** claimed
+**状态.** resolved
 
 - [ ] POST /git_sync 带 repo_url/branch，老格式 body 报错并提示升级 build-agent
 - [ ] 首次请求完整 clone 到 <remote-root>/<repo 顶层名>/
