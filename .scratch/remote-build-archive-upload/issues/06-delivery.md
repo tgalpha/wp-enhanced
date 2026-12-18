@@ -1,3 +1,4 @@
+Claimed-at: 2026-12-18T09:17:54.353Z
 # 06 - 交付：remote-build-archive-upload 全组审查+提交
 
 Type: delivery
@@ -6,6 +7,6 @@ Type: delivery
 
 **阻塞于.** 01, 02, 03, 04, 05
 
-**状态.** ready-for-agent
+**状态.** claimed
 
 - [ ] 双轴报告已出、人已拍板、diff 已提交
