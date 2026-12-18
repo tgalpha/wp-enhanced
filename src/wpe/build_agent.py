@@ -2,8 +2,11 @@ import os
 import os.path as osp
 import re
 import shlex
+import shutil
 import subprocess
 import logging
+import zipfile
+from datetime import datetime
 
 from flask import Flask, request, jsonify
 
@@ -39,6 +42,11 @@ _BRANCH_NAME_RE = re.compile(r'^[A-Za-z0-9._/-]+$')
 # Repo URLs never contain whitespace or quotes; anything else is rejected
 # up front (defense in depth on top of shell quoting).
 _REPO_URL_RE = re.compile(r'^[^\s\'"`;&|$<>\\]+$')
+
+# Archive snapshot dirs land under the remote root as remote_YYYYMMDD_HHMMSS.
+# The `remote_` prefix is what keeps them distinguishable from the git dirs
+# (repo top-level names) in the rolling cleanup below.
+_ARCHIVE_DIR_PREFIX = 'remote_'
 
 
 class _CommandResult:
@@ -94,6 +102,7 @@ class BuildAgent:
         self._app.add_url_rule('/git_sync', 'git_sync', self.git_sync, methods=['POST'])
         self._app.add_url_rule('/premake', 'premake', self.premake, methods=['POST'])
         self._app.add_url_rule('/build', 'build', self.build, methods=['POST'])
+        self._app.add_url_rule('/upload', 'upload', self.upload, methods=['POST'])
         self._app.run(host='0.0.0.0', port=port)
 
     def _repo_dir_for_url(self, repo_url: str):
@@ -181,6 +190,115 @@ class BuildAgent:
         return jsonify({'succeeded': succeeded,
                         'root': repo_dir,
                         **{name: result.to_json() for name, result in results.items()}}), retcode
+
+    def _new_archive_dir_name(self):
+        '''Unique dir name for one upload: remote_YYYYMMDD_HHMMSS (local time),
+        with a _1/_2/... suffix when the same second sees more than one request.
+        The suffix keeps names unique AND preserves lexicographic time order:
+        remote_..._HHMMSS sorts before remote_..._HHMMSS_1, which still sorts
+        before remote_..._HHMMSS+1, so sorted() stays chronological.'''
+        base = _ARCHIVE_DIR_PREFIX + datetime.now().strftime('%Y%m%d_%H%M%S')
+        candidates = [base] + [f'{base}_{i}' for i in range(1, 1000)]
+        for name in candidates:
+            if not osp.exists(osp.join(self.remote_root, name)):
+                return name
+        raise RuntimeError(f'Could not find a free archive dir name for {base!r}')
+
+    @staticmethod
+    def _check_zip_entry_names(zf: zipfile.ZipFile):
+        '''Reject zip entries that would escape the extraction dir: absolute
+        paths (/ or drive letters), backslash tricks, and ".." components.'''
+        for name in zf.namelist():
+            parts = name.replace('\\', '/').split('/')
+            if name.startswith('/') or name.startswith('\\') or re.match(r'^[A-Za-z]:', name):
+                raise ValueError(f'Unsafe zip entry path (absolute): {name!r}')
+            if '..' in parts:
+                raise ValueError(f'Unsafe zip entry path (parent traversal): {name!r}')
+
+    def _cleanup_old_archives(self, current_name: str):
+        '''Rolling cleanup: delete the oldest archive dirs (remote_ prefix)
+        beyond self.keep. Git dirs (no remote_ prefix) are exempt by naming.
+        keep == 0 is the explicit "never clean" value, not "clean everything".
+        Returns a list of warning strings; never raises (an already-landed
+        upload must not fail because cleanup of older dirs errored).'''
+        warnings = []
+        if self.keep <= 0:
+            return warnings
+        try:
+            names = [name for name in os.listdir(self.remote_root)
+                     if name.startswith(_ARCHIVE_DIR_PREFIX)
+                     and osp.isdir(osp.join(self.remote_root, name))]
+        except OSError as e:
+            warnings.append(f'Archive cleanup failed while listing {self.remote_root!r}: {e}')
+            return warnings
+        names.sort()  # lexicographic == chronological for remote_YYYYMMDD_HHMMSS
+        for name in names[:max(0, len(names) - self.keep)]:
+            if name == current_name:
+                continue
+            try:
+                logging.info(f'Build agent cleanup: removing old archive dir {name!r}')
+                shutil.rmtree(osp.join(self.remote_root, name))
+            except OSError as e:
+                warnings.append(f'Archive cleanup failed for {name!r}: {e}')
+        return warnings
+
+    def upload(self):
+        '''multipart/form-data POST with one ZIP file field (e.g. "archive").
+        The ZIP is unpacked into a server-generated remote_YYYYMMDD_HHMMSS
+        subdir under remote_root (the client cannot choose the landing path);
+        the response root is what /premake and /build should be pointed at.'''
+        if not self.remote_root:
+            error = ('BuildAgent remote root is not configured; set it via the build-agent '
+                     '--remote-root CLI argument or the remote-build-root config key.')
+            logging.error(error)
+            return jsonify({'succeeded': False, 'error': error}), 400
+
+        upload_file = request.files.get('archive')
+        if upload_file is None:
+            return jsonify({'succeeded': False,
+                            'error': ("Invalid /upload request: expected multipart/form-data "
+                                      "with a single ZIP file field named 'archive'.")}), 400
+        filename = upload_file.filename or ''
+        if not filename.lower().endswith('.zip'):
+            return jsonify({'succeeded': False,
+                            'error': f'Invalid /upload file {filename!r}: only .zip archives are accepted.'}), 400
+
+        os.makedirs(self.remote_root, exist_ok=True)
+        dir_name = self._new_archive_dir_name()
+        target_dir = osp.join(self.remote_root, dir_name)
+        # Land the raw upload outside the target dir first: the ZIP check and
+        # the guarded extraction run against this temp copy, so a rejected or
+        # half-extracted upload never leaves a buildable remote_ dir behind.
+        temp_zip = osp.join(self.remote_root, f'.upload_tmp_{os.getpid()}_{dir_name}.zip')
+        result = _CommandResult(root=target_dir)
+        result.command = ['upload', filename]
+        try:
+            upload_file.save(temp_zip)
+            if not zipfile.is_zipfile(temp_zip):
+                return jsonify({'succeeded': False,
+                                'error': f'Invalid /upload file {filename!r}: not a valid ZIP archive.'}), 400
+            os.makedirs(target_dir, exist_ok=True)
+            with zipfile.ZipFile(temp_zip) as zf:
+                self._check_zip_entry_names(zf)
+                zf.extractall(target_dir)
+                entry_count = len(zf.namelist())
+            result.stdout = f'Unpacked {entry_count} entries into {target_dir}'
+        except Exception as e:
+            logging.exception('Build agent /upload failed')
+            shutil.rmtree(target_dir, ignore_errors=True)
+            result.succeeded = False
+            result.stderr = str(e)
+            return jsonify(result.to_json()), 500
+        finally:
+            try:
+                os.remove(temp_zip)
+            except OSError:
+                logging.warning(f'Build agent could not remove temp upload file {temp_zip!r}')
+
+        for warning in self._cleanup_old_archives(dir_name):
+            logging.warning(warning)
+            result.stderr = f'{result.stderr}\n{warning}'.strip()
+        return jsonify(result.to_json()), 200
 
     def premake(self):
         data = request.get_json()
