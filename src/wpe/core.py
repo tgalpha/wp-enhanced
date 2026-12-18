@@ -355,8 +355,8 @@ def start_build_agent(args):
             'Configure it either with the CLI argument `wpe ba --remote-root <dir>` '
             'or with `wpe config set remote-build-root <dir>`.'
         )
-    build_agent = BuildAgent()
-    build_agent.start(args.port, remote_root=remote_root, keep=keep)
+    build_agent = BuildAgent(remote_root=remote_root, keep=keep)
+    build_agent.start(args.port)
 
 
 def upload(args):

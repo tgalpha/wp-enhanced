@@ -91,14 +91,9 @@ class BuildAgent:
         self.keep = keep
         self._app = Flask('BuildAgent', static_folder=None)
 
-    def start(self, port: int, remote_root: str = '', keep: int = 3):
-        # #01 wires these via __init__ (CLI --remote-root/--keep + GlobalConfig keys);
-        # #02 lets start() override them for standalone runs. Explicit start()
-        # args (non-default) win; default ''/3 keeps the __init__ values.
-        if remote_root:
-            self.remote_root = remote_root
-        if keep != 3:
-            self.keep = keep
+    def start(self, port: int):
+        # Configuration (remote_root/keep) is injected only via __init__
+        # (CLI --remote-root/--keep + GlobalConfig keys; see core.start_build_agent).
         self._app.add_url_rule('/git_sync', 'git_sync', self.git_sync, methods=['POST'])
         self._app.add_url_rule('/premake', 'premake', self.premake, methods=['POST'])
         self._app.add_url_rule('/build', 'build', self.build, methods=['POST'])
@@ -121,6 +116,20 @@ class BuildAgent:
         return osp.join(self.remote_root, _repo_top_level_name(_normalize_repo_url(repo_url))), None
 
     @staticmethod
+    def _error(msg, code: int = 400):
+        return jsonify({'succeeded': False, 'error': msg}), code
+
+    @staticmethod
+    def _checkout_branch(repo_dir: str, branch: str):
+        '''Checkout a branch and hard-reset the working tree to it. Shared by
+        the clone and fetch branches of /git_sync.'''
+        checkout_result = BuildAgent.run_command(
+            f'git -C {_shell_quote(repo_dir)} checkout {_shell_quote(branch)}', root=repo_dir)
+        reset_result = BuildAgent.run_command(
+            f'git -C {_shell_quote(repo_dir)} reset --hard origin/{_shell_quote(branch)}', root=repo_dir)
+        return checkout_result, reset_result
+
+    @staticmethod
     def run_command(command, root=None) -> _CommandResult:
         try:
             logging.info(f'Running command: {command}')
@@ -139,48 +148,41 @@ class BuildAgent:
     def git_sync(self):
         data = request.get_json()
         if not isinstance(data, dict) or 'repo_url' not in data or 'root' in data:
-            return jsonify({'succeeded': False,
-                            'error': ("Invalid /git_sync request body: expected {'repo_url': ..., 'branch': ...}. "
-                                      "Legacy body formats (e.g. with a 'root' field) are no longer supported; "
-                                      "请升级 build-agent/客户端到配套版本 (please upgrade the build-agent and the "
-                                      "client (hook template) to matching versions).")}), 400
+            return self._error("Invalid /git_sync request body: expected {'repo_url': ..., 'branch': ...}. "
+                               "Legacy body formats (e.g. with a 'root' field) are no longer supported; "
+                               "请升级 build-agent/客户端到配套版本 (please upgrade the build-agent and the "
+                               "client (hook template) to matching versions).")
         repo_url = data.get('repo_url')
         branch = data.get('branch')
         if not repo_url or not branch:
-            return jsonify({'succeeded': False,
-                            'error': ("Invalid /git_sync request body: 'repo_url' and 'branch' are both required. "
-                                      "请升级 build-agent/客户端到配套版本 (please upgrade the build-agent and the "
-                                      "client (hook template) to matching versions).")}), 400
+            return self._error("Invalid /git_sync request body: 'repo_url' and 'branch' are both required. "
+                               "请升级 build-agent/客户端到配套版本 (please upgrade the build-agent and the "
+                               "client (hook template) to matching versions).")
         if not isinstance(branch, str) or not _BRANCH_NAME_RE.match(branch):
-            return jsonify({'succeeded': False,
-                            'error': f'Invalid branch name: {branch!r}'}), 400
+            return self._error(f'Invalid branch name: {branch!r}')
 
         repo_dir, error = self._repo_dir_for_url(repo_url)
         if repo_dir is None:
-            return jsonify({'succeeded': False,
-                            'error': error}), 400
+            return self._error(error)
 
         if osp.isdir(osp.join(repo_dir, '.git')):
             # Same-repo hit: the target dir already holds a git checkout, so we
             # only fetch the remote and reset the working tree to it.
             fetch_result = self.run_command(f'git -C {_shell_quote(repo_dir)} fetch origin', root=repo_dir)
-            checkout_result = self.run_command(
-                f'git -C {_shell_quote(repo_dir)} checkout {_shell_quote(branch)}', root=repo_dir)
-            reset_result = self.run_command(
-                f'git -C {_shell_quote(repo_dir)} reset --hard origin/{_shell_quote(branch)}', root=repo_dir)
+            checkout_result, reset_result = self._checkout_branch(repo_dir, branch)
             results = {'git fetch': fetch_result,
                        'git checkout': checkout_result,
                        'git reset': reset_result}
         else:
             # First request for this repo: full clone (not shallow) so any
             # branch can be checked out later, then track the remote branch.
+            # Clone the repo URL as given (a local bare-repo path like
+            # /srv/git/foo.git only clones as-is); _normalize_repo_url is used
+            # for identity/directory naming only, never for the clone command.
             os.makedirs(repo_dir, exist_ok=True)
             clone_result = self.run_command(
-                f'git clone {_shell_quote(_normalize_repo_url(repo_url))} {_shell_quote(repo_dir)}', root=repo_dir)
-            checkout_result = self.run_command(
-                f'git -C {_shell_quote(repo_dir)} checkout {_shell_quote(branch)}', root=repo_dir)
-            reset_result = self.run_command(
-                f'git -C {_shell_quote(repo_dir)} reset --hard origin/{_shell_quote(branch)}', root=repo_dir)
+                f'git clone {_shell_quote(repo_url)} {_shell_quote(repo_dir)}', root=repo_dir)
+            checkout_result, reset_result = self._checkout_branch(repo_dir, branch)
             results = {'git clone': clone_result,
                        'git checkout': checkout_result,
                        'git reset': reset_result}
@@ -251,17 +253,15 @@ class BuildAgent:
             error = ('BuildAgent remote root is not configured; set it via the build-agent '
                      '--remote-root CLI argument or the remote-build-root config key.')
             logging.error(error)
-            return jsonify({'succeeded': False, 'error': error}), 400
+            return self._error(error)
 
         upload_file = request.files.get('archive')
         if upload_file is None:
-            return jsonify({'succeeded': False,
-                            'error': ("Invalid /upload request: expected multipart/form-data "
-                                      "with a single ZIP file field named 'archive'.")}), 400
+            return self._error("Invalid /upload request: expected multipart/form-data "
+                               "with a single ZIP file field named 'archive'.")
         filename = upload_file.filename or ''
         if not filename.lower().endswith('.zip'):
-            return jsonify({'succeeded': False,
-                            'error': f'Invalid /upload file {filename!r}: only .zip archives are accepted.'}), 400
+            return self._error(f'Invalid /upload file {filename!r}: only .zip archives are accepted.')
 
         os.makedirs(self.remote_root, exist_ok=True)
         dir_name = self._new_archive_dir_name()
@@ -275,8 +275,7 @@ class BuildAgent:
         try:
             upload_file.save(temp_zip)
             if not zipfile.is_zipfile(temp_zip):
-                return jsonify({'succeeded': False,
-                                'error': f'Invalid /upload file {filename!r}: not a valid ZIP archive.'}), 400
+                return self._error(f'Invalid /upload file {filename!r}: not a valid ZIP archive.')
             os.makedirs(target_dir, exist_ok=True)
             with zipfile.ZipFile(temp_zip) as zf:
                 self._check_zip_entry_names(zf)

@@ -233,7 +233,7 @@ A dirty working tree only prints a note (the upload continues); failures are rep
 - `_remote_source = 'git'` (default) — the **git chain**. Set `_repo_url` to your repo URL; the hook calls `/git_sync {repo_url, branch}` with the current local branch, so it needs a committed **and pushed** worktree (it prompts before continuing otherwise). The agent keeps one clone per repo under the remote root and only fetches on later runs.
 - `_remote_source = 'archive'` — the **archive chain**. The hook snapshots the local worktree as-is (`wpe ul` semantics, uncommitted changes included; a dirty worktree only prints a note) and uploads it; no git round-trip at all.
 
-Both chains share the same downstream once the agent answers with its `root`. Re-run `wpe i` (init-wpe) after upgrading `wp-enhanced` to refresh the template hooks in your project (hooks you edited by hand are preserved via the `[wp-enhanced template]` guard unless `-f`); the build agent and this client template must be on matching versions (see the version-pairing note above).
+Both chains share the same downstream once the agent answers with its `root`. Re-run `wpe i` (init-wpe) after upgrading `wp-enhanced` to refresh the template hooks in your project — note `wpe i` copies templates unconditionally (no `[wp-enhanced template]` guard, no `-f`), so any hooks you edited by hand under `.wpe/hooks` are **overwritten**; back them up or diff-merge your changes into the new templates first. The build agent and this client template must be on matching versions (see the version-pairing note above).
 
 ---
 
