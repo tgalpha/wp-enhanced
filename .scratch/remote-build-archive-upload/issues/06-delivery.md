@@ -7,6 +7,6 @@ Type: delivery
 
 **阻塞于.** 01, 02, 03, 04, 05
 
-**状态.** claimed
+**状态.** resolved
 
 - [ ] 双轴报告已出、人已拍板、diff 已提交
