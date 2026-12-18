@@ -5,10 +5,23 @@ import requests
 from pprint import pformat
 
 import kkpyutil as util
+from wpe import upload_client
 
 _build_agent_host = '' # YOUR_BUILD_AGENT_HOST_HERE
 _build_agent_account = '' # YOUR_BUILD_AGENT_ACCOUNT_HERE
-_proj_root_on_build_agent = '' # YOUR_PROJECT_ROOT_ON_BUILD_AGENT_HERE
+_build_agent_port = 5000
+# How the build agent obtains the project sources; both chains share the same
+# downstream (premake -> build x3 -> scp the binaries back), they only differ
+# in where the project root on the build machine comes from:
+# - 'git': the agent clones/fetches _repo_url and checks out the local branch;
+#   its /git_sync response carries the landing path as `root`. Requires a
+#   committed and pushed worktree (see check_worktree_clean).
+# - 'archive': the local worktree is snapshotted (uncommitted changes included)
+#   and uploaded via wpe ul; the /upload response carries the landing path.
+#   Experimental two-line changes build without the commit/push ceremony;
+#   a dirty worktree only prints a note and never blocks.
+_remote_source = 'git'
+_repo_url = '' # YOUR_REPO_URL_HERE (git chain only, e.g. git@github.com:foo/bar.git)
 
 # Let `wpe full-pack` run this hook in the background while the local platforms are being built:
 # the remote iOS build does not touch the local build outputs. The hook starts together with the
@@ -18,7 +31,7 @@ WPE_PARALLEL_WITH = ['build']
 
 def rpc_call(method: str, args: dict):
     logging.info(f'RPC call: {method} with args: {args}')
-    response = requests.post(f'http://{_build_agent_host}:5000/{method}',
+    response = requests.post(f'http://{_build_agent_host}:{_build_agent_port}/{method}',
                              json=args)
     response_json = response.json()
     if response.status_code != 200 or not response_json['succeeded']:
@@ -50,12 +63,37 @@ def check_worktree_clean():
             raise RuntimeError('Please push all commits before remote build.')
 
 
-def build_ios_plugin(plugin_name: str):
-    local_branch_name = get_local_branch_name()
-    rpc_call('git_sync', {'root': _proj_root_on_build_agent, 'branch': local_branch_name})
-    rpc_call('premake', {'root': _proj_root_on_build_agent, 'platform': 'iOS'})
+def sync_project_root_git():
+    # git chain only: the agent resets the worktree to origin/<branch>, so the
+    # local work must be committed and pushed first.
+    check_worktree_clean()
+    response = rpc_call('git_sync', {'repo_url': _repo_url, 'branch': get_local_branch_name()})
+    return response.json()['root']
+
+
+def sync_project_root_archive(proj_root):
+    # archive chain: snapshot the local worktree as-is (wpe ul prints a note
+    # when it is dirty but does not block) and let the agent land it; the
+    # returned root is the agent-generated remote_<timestamp> directory.
+    return upload_client.upload_snapshot(root=proj_root,
+                                         host=_build_agent_host,
+                                         port=_build_agent_port)
+
+
+def build_ios_plugin(proj_root: str, plugin_name: str):
+    # Common downstream for both chains: obtain the project root on the build
+    # machine (the only step _remote_source selects), then premake, build the
+    # three configurations, and copy the binaries back.
+    if _remote_source == 'git':
+        root = sync_project_root_git()
+    elif _remote_source == 'archive':
+        root = sync_project_root_archive(proj_root)
+    else:
+        raise ValueError(f"Unknown _remote_source: {_remote_source!r} (expected 'git' or 'archive')")
+    rpc_call('premake', {'root': root, 'platform': 'iOS'})
     for configuration in ('Debug', 'Profile', 'Release'):
-        rpc_call('build', {'root': _proj_root_on_build_agent, 'platform': 'iOS', 'configuration': configuration})
+        rpc_call('build', {'root': root, 'platform': 'iOS', 'configuration': configuration})
+    return root
 
 
 def copy_binaries_from_build_machine(plugin_name: str):
@@ -82,11 +120,13 @@ def copy_binaries_from_build_machine(plugin_name: str):
 
 
 def main(**kwargs):
-    if _build_agent_host and _build_agent_account and _proj_root_on_build_agent:
-        if input('Remote build iOS plugin? [y/n]') == 'y':
-            check_worktree_clean()
-            build_ios_plugin(kwargs['plugin_name'])
-            copy_binaries_from_build_machine(kwargs['plugin_name'])
+    if not (_build_agent_host and _build_agent_account):
+        return
+    if _remote_source == 'git' and not _repo_url:
+        raise RuntimeError('_repo_url must be set for the git chain (_remote_source == "git").')
+    if input('Remote build iOS plugin? [y/n]') == 'y':
+        build_ios_plugin(kwargs['proj_root'], kwargs['plugin_name'])
+        copy_binaries_from_build_machine(kwargs['plugin_name'])
 
 
 if __name__ == '__main__':

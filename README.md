@@ -198,18 +198,24 @@ CLI arguments take precedence over `wpe config` values (`wpe config list` shows 
 
 The process listens on `0.0.0.0` and the given port. Only use on trusted networks or behind a firewall; there is no built-in authentication.
 
+The agent offers two ways to put the project sources on the build machine (the **git chain** and the **archive chain**); both answer with the project root landed on the agent, and everything downstream is identical. The client picks a chain with the `_remote_source` constant in the template hook (see the end-to-end example below).
+
+> **Version pairing:** the `/git_sync` request format changed (the client no longer sends a build-machine path; see the table). Old bodies are rejected with an error asking to upgrade — **the client hook template and the build agent must be upgraded together** (both ship with `wp-enhanced`, so upgrading the package on both machines is enough).
+
 **HTTP API** (JSON routes are `POST` with `Content-Type: application/json`):
 
 | Path | Body | What it runs on the agent |
 |------|-------------|---------------------------|
-| `/git_sync` | `root`, `branch` | `git -C <root> fetch origin` then `git -C <root> reset --hard origin/<branch>` |
+| `/git_sync` | `repo_url`, `branch` | Clones `repo_url` into `<remote-root>/<repo name>/` on first request (full clone), then `git fetch origin` + `git checkout <branch>` + `git reset --hard origin/<branch>`; the response `root` is that dir |
 | `/upload` | `multipart/form-data`, one ZIP file field named `archive` | Lands the ZIP into a server-generated `remote_<timestamp>/` dir under the remote root (rolling cleanup of older ones per `--keep`); the response `root` is that dir |
 | `/premake` | `root`, `platform` | `wpe p -r <root> -plt <platform>` |
 | `/build` | `root`, `platform`, `configuration` | `wpe b -r <root> -c <configuration> -plt <platform>` |
 
+In every route, `root` comes from a previous `/git_sync` or `/upload` response — the client never names a build-machine path.
+
 ### Upload (archive chain)
 
-`wpe ul` snapshots the current plugin project (entries relative to the project root, excluding `.git/`, `__pycache__/`, `*.tar.xz`, `.wpe/`) into a temp ZIP and multipart-POSTs it to `http://<host>:<port>/upload`. On success it prints the project root landed on the build machine — pass that root to `/premake` and `/build` (this is the alternative to `/git_sync` for uncommitted/unpushed local changes).
+`wpe ul` snapshots the current plugin project (entries relative to the project root, excluding `.git/`, `__pycache__/`, `*.tar.xz`, `.wpe/`) into a temp ZIP and multipart-POSTs it to `http://<host>:<port>/upload`. On success it prints the project root landed on the build machine — pass that root to `/premake` and `/build`. This is the alternative to `/git_sync` when you want to build uncommitted or unpushed local changes (e.g. a two-line experiment on the Mac) without the commit/push ceremony.
 
 ```bash
 wpe ul                        # localhost:5000, current project
@@ -220,9 +226,14 @@ wpe ul -H my-mac -p 5001      # custom port
 
 A dirty working tree only prints a note (the upload continues); failures are reported distinctly: local packaging (zip) vs. transport (agent unreachable) vs. landing (agent answered but refused/failed to unpack).
 
-`root` must be the plug-in project root on the **build machine** (the tree that contains `PremakePlugin.lua`). Responses include `succeeded` and command output fields; non-success uses HTTP 500.
+`root` must be a project root previously returned by `/git_sync` or `/upload` (the tree that contains `PremakePlugin.lua`). Responses include `succeeded` and command output fields; non-success uses HTTP 500.
 
-**End-to-end example:** the template hook [`src/wpe/templates/.wpe/hooks/pre_full_pack.py`](src/wpe/templates/.wpe/hooks/pre_full_pack.py) shows an optional **remote iOS** flow: set `_build_agent_host`, `_build_agent_account`, and `_proj_root_on_build_agent`, then during `wpe FP` the hook can call the agent to sync Git, premake iOS, build Debug/Profile/Release, and copy binaries back via `scp`. Adjust host/port in that script if you change `-p` on the agent.
+**End-to-end example:** the template hook [`src/wpe/templates/.wpe/hooks/pre_full_pack.py`](src/wpe/templates/.wpe/hooks/pre_full_pack.py) shows an optional **remote iOS** flow. Set `_build_agent_host`, `_build_agent_account` (and `_build_agent_port` if you changed `-p` on the agent), then during `wpe FP` the hook asks the agent for the sources, premakes iOS, builds Debug/Profile/Release, and copies binaries back via `scp`. The `_remote_source` constant at the top picks how the agent gets the sources:
+
+- `_remote_source = 'git'` (default) — the **git chain**. Set `_repo_url` to your repo URL; the hook calls `/git_sync {repo_url, branch}` with the current local branch, so it needs a committed **and pushed** worktree (it prompts before continuing otherwise). The agent keeps one clone per repo under the remote root and only fetches on later runs.
+- `_remote_source = 'archive'` — the **archive chain**. The hook snapshots the local worktree as-is (`wpe ul` semantics, uncommitted changes included; a dirty worktree only prints a note) and uploads it; no git round-trip at all.
+
+Both chains share the same downstream once the agent answers with its `root`. Re-run `wpe i` (init-wpe) after upgrading `wp-enhanced` to refresh the template hooks in your project (hooks you edited by hand are preserved via the `[wp-enhanced template]` guard unless `-f`); the build agent and this client template must be on matching versions (see the version-pairing note above).
 
 ---
 
