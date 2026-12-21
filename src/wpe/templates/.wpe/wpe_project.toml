@@ -21,9 +21,9 @@ mac_targets = [
 # plugin, or 'test' to run the test suite there.
 [upload]
 include = [
+    'PremakePlugin.lua',
+    '.wpe/wpe_project.toml',
     'SoundEnginePlugin',
-    'Meta',
-    'external',
 ]
 # exclude = []
 
