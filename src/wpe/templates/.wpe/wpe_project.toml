@@ -13,6 +13,20 @@ mac_targets = [
     { platform = 'iOS', architectures = ['iOS'] },
 ]
 
+# Remote build (wpe upload) snapshot scope: only what is listed in `include`
+# is uploaded to the build agent; `exclude` carves out of `include`.
+# The default below is the minimal set a SoundEngine premake/build needs
+# (PremakePlugin.lua, wpe_project.toml and <PluginName>Config.h are always
+# included). Add 'WwisePlugin' when the agent should build the Authoring
+# plugin, or 'test' to run the test suite there.
+[upload]
+include = [
+    'SoundEnginePlugin',
+    'Meta',
+    'external',
+]
+# exclude = []
+
 [plugin_info]
 # For a metadata plug-in, it is important to set the MenuPath="Metadata" attribute to the PluginInfo node:
 # See `Metadata PluginInfo Element` section in https://www.audiokinetic.com/en/library/?source=SDK&id=plugin_xml.html
