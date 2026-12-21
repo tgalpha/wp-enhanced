@@ -1,4 +1,5 @@
 import copy
+import os
 import os.path as osp
 
 import kkpyutil as util
@@ -49,6 +50,9 @@ class GlobalConfig:
             self._configDict[key] = val
 
     def save(self):
+        # The appdata dir may not exist yet on a fresh machine (e.g. macOS
+        # ~/Library/Application Support/wpe/); create it before first write.
+        os.makedirs(osp.dirname(self.configFile), exist_ok=True)
         wpe_util.save_toml(self.configFile, self._configDict)
 
     def get(self, key):
