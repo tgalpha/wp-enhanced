@@ -39,6 +39,22 @@ EXCLUDED_DIR_NAMES = frozenset({'.git', '__pycache__', '.wpe'})
 EXCLUDED_FILE_SUFFIXES = ('.tar.xz',)
 WPE_PROJECT_CONFIG_REL = osp.join('.wpe', 'wpe_project.toml')
 
+# [upload] section of wpe_project.toml: `include`/`exclude` accept project-
+# relative dirs and files (glob-free). When `include` is absent, this is the
+# default: the minimal set a SoundEngine premake/build needs on the agent.
+# Override per project, e.g. add "WwisePlugin" when the agent should also
+# premake/build the Authoring plugin, or "test" to run its test suite there.
+DEFAULT_UPLOAD_INCLUDE = [
+    'PremakePlugin.lua',          # found by PathMan; also names the plugin
+    WPE_PROJECT_CONFIG_REL,       # required by ProjectConfig (platforms, version)
+    # <PluginName>Config.h is parsed by PathMan for the plugin id; its name
+    # derives from Plugin.name in PremakePlugin.lua, so it cannot be a static
+    # entry — it is resolved and appended at snapshot time (see below).
+    'SoundEnginePlugin',          # plugin source (static + shared)
+    'Meta',                       # shared metadata/plugin glue sources
+    'external',                   # vendored third-party (e.g. LibMiaDSP)
+]
+
 
 class LocalPackagingError(RuntimeError):
     """Creating the snapshot ZIP on this machine failed."""
@@ -68,35 +84,101 @@ def warn_dirty_worktree(root):
               'Uploading anyway - this snapshot builds uncommitted experimental code.')
 
 
-def create_snapshot_zip(root, zip_path):
-    '''Write a ZIP snapshot of the working tree under `root` into `zip_path`.
+def _resolve_plugin_config_header(root):
+    '''<PluginName>Config.h at the project root: parse Plugin.name from
+    PremakePlugin.lua the same way PathMan does. Returns the project-relative
+    path or None when it cannot be resolved (PathMan will raise on the agent).'''
+    import re
+    premake = osp.join(root, 'PremakePlugin.lua')
+    if not osp.isfile(premake):
+        return None
+    try:
+        with open(premake, encoding='utf-8') as f:
+            for line in f:
+                matched = re.match(r'Plugin\.name = "(.*)"', line.strip())
+                if matched:
+                    return f'{matched.group(1)}Config.h'
+    except OSError:
+        return None
+    return None
 
-    Entry names are relative to `root` with forward slashes (no absolute
-    paths in the archive). Excluded: `.git/`, `__pycache__/`, `.wpe/`
-    directories (pruned top-down during the walk; `wpe_project.toml` is
-    written back in separately) and `*.tar.xz` files.
+
+def _load_upload_rules(root):
+    '''Read the optional [upload] include/exclude rules from the project's
+    wpe_project.toml. Returns (include, exclude) as lists of project-relative
+    paths; include defaults to DEFAULT_UPLOAD_INCLUDE when the section or key
+    is absent, exclude defaults to []. Missing paths are reported (and skipped)
+    so renaming a directory does not silently shrink the snapshot.'''
+    include = list(DEFAULT_UPLOAD_INCLUDE)
+    exclude = []
+    missing = []
+    project_config = osp.join(root, WPE_PROJECT_CONFIG_REL)
+    if osp.isfile(project_config):
+        import wpe.util as wpe_util
+        try:
+            config = wpe_util.load_toml(project_config)
+            upload = config.get('upload', {}) or {}
+            if 'include' in upload:
+                include = list(upload['include'])
+            exclude = list(upload.get('exclude', []) or [])
+        except Exception as e:
+            raise LocalPackagingError(f'cannot read {WPE_PROJECT_CONFIG_REL}: {e}') from e
+    for path in include + exclude:
+        if not osp.exists(osp.join(root, path)):
+            missing.append(path)
+    if missing:
+        logging.warning(f'[upload] rules reference missing paths (skipped): {missing}')
+    # PathMan parses <PluginName>Config.h for the plugin id; its name derives
+    # from Plugin.name in PremakePlugin.lua, so resolve it here instead of a
+    # static default entry.
+    config_header = _resolve_plugin_config_header(root)
+    if config_header and config_header not in include:
+        include.insert(0, config_header)
+    return (include, exclude,
+            [p for p in include if osp.exists(osp.join(root, p))],
+            [p for p in exclude if osp.exists(osp.join(root, p))])
+
+
+def _is_under(path, roots):
+    '''True when project-relative `path` equals or lives under one of `roots`.'''
+    return any(path == r or path.startswith(r.rstrip('/') + '/') for r in roots)
+
+
+def create_snapshot_zip(root, zip_path):
+    '''Write a ZIP snapshot of the plugin project under `root` into `zip_path`.
+
+    The snapshot follows the [upload] include/exclude rules of the project's
+    wpe_project.toml; without them it is the minimal SoundEngine build set
+    (see DEFAULT_UPLOAD_INCLUDE). Entry names are relative to `root` with
+    forward slashes (no absolute paths in the archive).
     Returns the number of written entries; raises LocalPackagingError.'''
+    _include, _exclude, include, exclude = _load_upload_rules(root)
+    excluded_dir_names = set(EXCLUDED_DIR_NAMES) - {'.wpe'}  # .wpe handled via rules
     entries = 0
     try:
         with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
-            for dirpath, dirnames, filenames in os.walk(root):
-                # os.walk is top-down: rewriting dirnames prunes the excluded
-                # dirs from the rest of the walk, so nothing under them is read.
-                dirnames[:] = [name for name in dirnames if name not in EXCLUDED_DIR_NAMES]
-                for filename in filenames:
-                    if filename.endswith(EXCLUDED_FILE_SUFFIXES):
+            for rel in include:
+                full = osp.join(root, rel)
+                if osp.isfile(full):
+                    if _is_under(rel.replace(os.sep, '/'), exclude):
                         continue
-                    full_path = osp.join(dirpath, filename)
-                    arcname = osp.relpath(full_path, root).replace(osp.sep, '/')
-                    zf.write(full_path, arcname)
+                    if full.endswith(EXCLUDED_FILE_SUFFIXES):
+                        continue
+                    zf.write(full, rel.replace(os.sep, '/'))
                     entries += 1
-            # .wpe/ is excluded above, but wpe_project.toml is a required
-            # build input on the agent (ProjectConfig raises without it):
-            # copy it into the snapshot at its .wpe/ relative path, if present.
-            project_config = osp.join(root, WPE_PROJECT_CONFIG_REL)
-            if osp.isfile(project_config):
-                zf.write(project_config, WPE_PROJECT_CONFIG_REL.replace(osp.sep, '/'))
-                entries += 1
+                elif osp.isdir(full):
+                    for dirpath, dirnames, filenames in os.walk(full):
+                        dirnames[:] = [name for name in dirnames
+                                       if name not in excluded_dir_names]
+                        for filename in filenames:
+                            if filename.endswith(EXCLUDED_FILE_SUFFIXES):
+                                continue
+                            full_path = osp.join(dirpath, filename)
+                            rel_path = osp.relpath(full_path, root).replace(os.sep, '/')
+                            if _is_under(rel_path, exclude):
+                                continue
+                            zf.write(full_path, rel_path)
+                            entries += 1
     except Exception as e:
         raise LocalPackagingError(f'{type(e).__name__}: {e}') from e
     return entries
