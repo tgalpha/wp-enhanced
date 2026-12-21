@@ -232,6 +232,29 @@ class BuildAgent:
             if '..' in normalized.split('/'):
                 raise ValueError(f'Unsafe zip entry path (parent traversal): {name!r}')
 
+    @staticmethod
+    def _extract_entries(zf: zipfile.ZipFile, target_dir: str):
+        '''Extract entries honoring a controlled leading ../ prefix. zipfile's
+        own extract/extractall strip ".." components from entry names, which
+        would land a ../Shared dep inside the archive dir instead of as a
+        sibling of it - the layout PremakePlugin.lua's SoundEnginePlugin-relative
+        ../../ paths expect. The ../ depth was already validated against
+        parent_depth by _check_zip_entry_names before we get here.'''
+        for info in zf.infolist():
+            rel = info.filename.replace('\\', '/')
+            dest = osp.normpath(osp.join(target_dir, rel))
+            if info.is_dir():
+                os.makedirs(dest, exist_ok=True)
+                continue
+            os.makedirs(osp.dirname(dest), exist_ok=True)
+            with zf.open(info) as src, open(dest, 'wb') as dst:
+                shutil.copyfileobj(src, dst)
+            # Preserve the unix permission bits zipfile.extract would have
+            # applied (external_attr high 16 bits); 0 means defaults apply.
+            mode = info.external_attr >> 16
+            if mode:
+                os.chmod(dest, mode)
+
     def _cleanup_old_archives(self, current_name: str):
         '''Rolling cleanup: delete the oldest archive dirs (remote_ prefix)
         beyond self.keep. Git dirs (no remote_ prefix) are exempt by naming.
@@ -301,10 +324,11 @@ class BuildAgent:
             os.makedirs(target_dir, exist_ok=True)
             with zipfile.ZipFile(temp_zip) as zf:
                 self._check_zip_entry_names(zf, allowed_parent_depth=parent_depth)
-                # extractall resolves ../ against target_dir, landing
-                # ../../Shared deps as siblings of the plugin dir - exactly
-                # the layout PremakePlugin.lua paths expect.
-                zf.extractall(target_dir)
+                # Custom extraction honors the leading ../ prefix so a
+                # ../Shared dep lands as a sibling of the archive dir -
+                # the layout PremakePlugin.lua's SoundEnginePlugin-relative
+                # ../../ paths expect (zipfile.extractall strips "..").
+                self._extract_entries(zf, target_dir)
                 entry_count = len(zf.namelist())
             result.stdout = f'Unpacked {entry_count} entries into {target_dir}'
         except Exception as e:
