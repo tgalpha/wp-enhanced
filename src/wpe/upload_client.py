@@ -29,11 +29,15 @@ DEFAULT_PORT = 5000
 # generous timeout covers slow links without any retry logic.
 UPLOAD_TIMEOUT_SECONDS = 600
 
-# Never part of a build: VCS internals, bytecode caches, wpe-local state,
-# pack artifacts. Dirs are pruned during the walk (nothing under them is
-# ever visited); the suffix is skipped per file.
+# Never part of a build: VCS internals, bytecode caches, wpe-local state
+# (hooks, caches), pack artifacts. Dirs are pruned during the walk (nothing
+# under them is ever visited); the suffix is skipped per file.
+# `.wpe/` is skipped as a directory EXCEPT `wpe_project.toml`: it is a
+# required build input (ProjectConfig refuses to start without it), so it
+# is copied into the snapshot at the same `.wpe/` relative path.
 EXCLUDED_DIR_NAMES = frozenset({'.git', '__pycache__', '.wpe'})
 EXCLUDED_FILE_SUFFIXES = ('.tar.xz',)
+WPE_PROJECT_CONFIG_REL = osp.join('.wpe', 'wpe_project.toml')
 
 
 class LocalPackagingError(RuntimeError):
@@ -69,7 +73,8 @@ def create_snapshot_zip(root, zip_path):
 
     Entry names are relative to `root` with forward slashes (no absolute
     paths in the archive). Excluded: `.git/`, `__pycache__/`, `.wpe/`
-    directories (pruned top-down during the walk) and `*.tar.xz` files.
+    directories (pruned top-down during the walk; `wpe_project.toml` is
+    written back in separately) and `*.tar.xz` files.
     Returns the number of written entries; raises LocalPackagingError.'''
     entries = 0
     try:
@@ -85,6 +90,13 @@ def create_snapshot_zip(root, zip_path):
                     arcname = osp.relpath(full_path, root).replace(osp.sep, '/')
                     zf.write(full_path, arcname)
                     entries += 1
+            # .wpe/ is excluded above, but wpe_project.toml is a required
+            # build input on the agent (ProjectConfig raises without it):
+            # copy it into the snapshot at its .wpe/ relative path, if present.
+            project_config = osp.join(root, WPE_PROJECT_CONFIG_REL)
+            if osp.isfile(project_config):
+                zf.write(project_config, WPE_PROJECT_CONFIG_REL.replace(osp.sep, '/'))
+                entries += 1
     except Exception as e:
         raise LocalPackagingError(f'{type(e).__name__}: {e}') from e
     return entries
