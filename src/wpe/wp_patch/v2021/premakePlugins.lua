@@ -36,6 +36,26 @@ if not premake.option.get("plugindir") then
 	}
 end
 
+-- [wp-enhanced patch] Backported from v2025: codesign options.
+if not premake.option.get("codesign") then
+	newoption
+	{
+		trigger = "codesign",
+		description = "'yes' if the artifacts need to be signed, 'no' otherwise (default)",
+		default = "no",
+		allowed = { { "yes", "Sign" }, { "no", "Don't sign" } }
+	}
+end
+
+if not premake.option.get("signtool-path") then
+	newoption
+	{
+		trigger = "signtool-path",
+		description = "Path to the SignTool.exe executable to use for codesigning on Windows"
+	}
+end
+-- [/wp-enhanced patch]
+
 -- Building Plugins
 require ("Premake5PathHelpers")
 require ("PremakePlatforms")
@@ -355,6 +375,41 @@ function PremakePlugins.CreateProject(in_projectName, in_fileName, pluginData, i
 
     filter "system:not macosx"
         excludes { AkRelativeToCwd(in_location .. "MacOS/*") }
+
+    -- [wp-enhanced patch] Backported from v2025: honor plugin.appleteamid and
+    -- skip codesigning unless explicitly requested. The Wwise 2021 SDK's
+    -- Apple.lua hardcodes DEVELOPMENT_TEAM = "BCB4VLKTK5" (an Audiokinetic
+    -- internal team), which makes xcodebuild fail on any other machine with
+    -- "No signing certificate ... found". iOS SoundEngine plugins are
+    -- consumed by the Wwise integration, not shipped through the App Store,
+    -- so they don't need codesigning.
+    if type(plugin.appleteamid) == "string" then
+        filter "action:xcode4"
+            xcodebuildsettings { DEVELOPMENT_TEAM = plugin.appleteamid }
+    end
+    filter()
+
+    if _OPTIONS["codesign"] == "yes" then
+        -- Skip codesign when there is no development team id
+        if plugin.appleteamid == "" then
+            filter "action:xcode4"
+                xcodebuildsettings { CODE_SIGNING_ALLOWED = "NO" }
+        end
+        filter()
+
+        if type(plugin.signtoolargs) == "table" and next(plugin.signtoolargs) ~= nil then
+            filter {"system:windows", "kind:SharedLib"}
+                postbuildcommands
+                {
+                    _OPTIONS["signtool-path"] .. ' ' .. table.concat(plugin.signtoolargs, ' ') .. ' $(TargetPath)'
+                }
+        end
+        filter()
+    else
+        filter "action:xcode4"
+            xcodebuildsettings { CODE_SIGNING_ALLOWED = "NO" }
+    end
+    -- [/wp-enhanced patch]
 
     filter()
 
