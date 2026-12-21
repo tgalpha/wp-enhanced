@@ -144,13 +144,31 @@ def _is_under(path, roots):
     return any(path == r or path.startswith(r.rstrip('/') + '/') for r in roots)
 
 
+# Outside-of-root include entries (leading ../) are packed with their ../
+# prefix preserved (e.g. "../../Shared" -> "../Shared" from the plugin root,
+# matching what PremakePlugin.lua references). The agent allows exactly this
+# controlled ../ depth on upload (see build_agent._check_zip_entry_names):
+# every entry's ../-prefix must be covered by an include that starts with ../.
+def _max_parent_prefix(paths):
+    depth = 0
+    for p in paths:
+        n = 0
+        while p.startswith('../'):
+            p = p[3:]
+            n += 1
+        depth = max(depth, n)
+    return depth
+
+
 def create_snapshot_zip(root, zip_path):
     '''Write a ZIP snapshot of the plugin project under `root` into `zip_path`.
 
     The snapshot follows the [upload] include/exclude rules of the project's
     wpe_project.toml; without them it is the minimal SoundEngine build set
     (see DEFAULT_UPLOAD_INCLUDE). Entry names are relative to `root` with
-    forward slashes (no absolute paths in the archive).
+    forward slashes (no absolute paths in the archive); include entries with
+    a leading ../ (deps outside the plugin dir, e.g. "../../Shared") keep
+    their ../ prefix so the landed layout matches PremakePlugin.lua paths.
     Returns the number of written entries; raises LocalPackagingError.'''
     _include, _exclude, include, exclude = _load_upload_rules(root)
     excluded_dir_names = set(EXCLUDED_DIR_NAMES) - {'.wpe'}  # .wpe handled via rules
@@ -158,13 +176,14 @@ def create_snapshot_zip(root, zip_path):
     try:
         with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
             for rel in include:
+                rel = rel.replace(os.sep, '/')
                 full = osp.join(root, rel)
                 if osp.isfile(full):
-                    if _is_under(rel.replace(os.sep, '/'), exclude):
+                    if _is_under(rel, exclude):
                         continue
                     if full.endswith(EXCLUDED_FILE_SUFFIXES):
                         continue
-                    zf.write(full, rel.replace(os.sep, '/'))
+                    zf.write(full, rel)
                     entries += 1
                 elif osp.isdir(full):
                     for dirpath, dirnames, filenames in os.walk(full):
@@ -210,12 +229,21 @@ def upload_snapshot(root, host, port=DEFAULT_PORT, timeout=UPLOAD_TIMEOUT_SECOND
     os.close(fd)
     try:
         entries = create_snapshot_zip(root, temp_zip)
+        # Tell the agent how deep a leading ../ prefix the snapshot may carry
+        # (deps outside the plugin dir, e.g. ../../Shared): the agent's zip
+        # guard rejects any parent traversal beyond this depth.
+        _include, _exclude, include, _ = _load_upload_rules(root)
+        parent_depth = _max_parent_prefix(include)
+        data = {}
+        if parent_depth:
+            data['parent_depth'] = str(parent_depth)
         logging.info(f'Created snapshot of {root!r}: {entries} entries, '
                      f'{osp.getsize(temp_zip)} bytes -> {url}')
         try:
             with open(temp_zip, 'rb') as zip_file:
                 response = requests.post(
                     url,
+                    data=data,
                     files={UPLOAD_FILE_FIELD: (UPLOAD_FILE_NAME, zip_file, 'application/zip')},
                     timeout=timeout,
                 )

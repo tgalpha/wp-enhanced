@@ -207,14 +207,29 @@ class BuildAgent:
         raise RuntimeError(f'Could not find a free archive dir name for {base!r}')
 
     @staticmethod
-    def _check_zip_entry_names(zf: zipfile.ZipFile):
+    def _check_zip_entry_names(zf: zipfile.ZipFile, allowed_parent_depth: int = 0):
         '''Reject zip entries that would escape the extraction dir: absolute
-        paths (/ or drive letters), backslash tricks, and ".." components.'''
+        paths (/ or drive letters), backslash tricks, and ".." components.
+        `allowed_parent_depth` permits a controlled leading ../ prefix: the
+        upload client packs deps outside the plugin dir (e.g. ../../Shared
+        referenced by PremakePlugin.lua) as ../Shared with the prefix kept,
+        so the landed layout matches the premake paths. A leading ../ run is
+        then allowed up to that depth and only as a prefix - ".." in the
+        middle of a path is always rejected.'''
         for name in zf.namelist():
             parts = name.replace('\\', '/').split('/')
             if name.startswith('/') or name.startswith('\\') or re.match(r'^[A-Za-z]:', name):
                 raise ValueError(f'Unsafe zip entry path (absolute): {name!r}')
-            if '..' in parts:
+            # Strip one controlled leading ../ run, then reject any remaining ..
+            normalized = name.replace('\\', '/')
+            prefix_dots = 0
+            while normalized.startswith('../'):
+                normalized = normalized[3:]
+                prefix_dots += 1
+            if prefix_dots > allowed_parent_depth:
+                raise ValueError(f'Unsafe zip entry path (parent traversal beyond '
+                                 f'allowed depth {allowed_parent_depth}): {name!r}')
+            if '..' in normalized.split('/'):
                 raise ValueError(f'Unsafe zip entry path (parent traversal): {name!r}')
 
     def _cleanup_old_archives(self, current_name: str):
@@ -266,6 +281,13 @@ class BuildAgent:
         os.makedirs(self.remote_root, exist_ok=True)
         dir_name = self._new_archive_dir_name()
         target_dir = osp.join(self.remote_root, dir_name)
+        # Controlled ../ depth for deps packed outside the plugin dir (the
+        # client sends parent_depth=N when its [upload] include has entries
+        # like ../../Shared; see upload_client.create_snapshot_zip).
+        try:
+            parent_depth = int(request.form.get('parent_depth', '0'))
+        except ValueError:
+            parent_depth = 0
         # Land the raw upload outside the target dir first: the ZIP check and
         # the guarded extraction run against this temp copy, so a rejected or
         # half-extracted upload never leaves a buildable remote_ dir behind.
@@ -278,7 +300,10 @@ class BuildAgent:
                 return self._error(f'Invalid /upload file {filename!r}: not a valid ZIP archive.')
             os.makedirs(target_dir, exist_ok=True)
             with zipfile.ZipFile(temp_zip) as zf:
-                self._check_zip_entry_names(zf)
+                self._check_zip_entry_names(zf, allowed_parent_depth=parent_depth)
+                # extractall resolves ../ against target_dir, landing
+                # ../../Shared deps as siblings of the plugin dir - exactly
+                # the layout PremakePlugin.lua paths expect.
                 zf.extractall(target_dir)
                 entry_count = len(zf.namelist())
             result.stdout = f'Unpacked {entry_count} entries into {target_dir}'
