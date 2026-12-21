@@ -103,12 +103,21 @@ def _resolve_plugin_config_header(root):
     return None
 
 
+# Premake essentials packed into every snapshot regardless of the [upload]
+# rules: an explicit include replaces the default set below, but without
+# these the landed archive cannot be premade on the build agent.
+_MANDATORY_UPLOAD_INCLUDE = ('PremakePlugin.lua', WPE_PROJECT_CONFIG_REL)
+
+
 def _load_upload_rules(root):
     '''Read the optional [upload] include/exclude rules from the project's
     wpe_project.toml. Returns (include, exclude) as lists of project-relative
     paths; include defaults to DEFAULT_UPLOAD_INCLUDE when the section or key
-    is absent, exclude defaults to []. Missing paths are reported (and skipped)
-    so renaming a directory does not silently shrink the snapshot.'''
+    is absent, exclude defaults to []. An explicit include replaces the
+    default set except for the premake essentials (_MANDATORY_UPLOAD_INCLUDE
+    and the resolved <PluginName>Config.h): those are always packed.
+    Missing paths are reported (and skipped) so renaming a directory does
+    not silently shrink the snapshot.'''
     include = list(DEFAULT_UPLOAD_INCLUDE)
     exclude = []
     missing = []
@@ -119,7 +128,9 @@ def _load_upload_rules(root):
             config = wpe_util.load_toml(project_config)
             upload = config.get('upload', {}) or {}
             if 'include' in upload:
-                include = list(upload['include'])
+                include = [path for path in _MANDATORY_UPLOAD_INCLUDE
+                           if path not in upload['include']]
+                include += list(upload['include'])
             exclude = list(upload.get('exclude', []) or [])
         except Exception as e:
             raise LocalPackagingError(f'cannot read {WPE_PROJECT_CONFIG_REL}: {e}') from e
