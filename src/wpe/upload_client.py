@@ -25,6 +25,21 @@ import requests
 UPLOAD_FILE_FIELD = 'archive'
 UPLOAD_FILE_NAME = 'snapshot.zip'
 DEFAULT_PORT = 5000
+AUTH_HEADER = 'Authorization'
+
+
+def default_auth_token():
+    '''Shared secret from the wpe GlobalConfig (`remote-build-auth-token`).
+    Empty (default) sends no auth header: the agent stays open unless the
+    operator sets the same token on both ends. GlobalConfig is imported
+    lazily: importing it at module top level would be circular
+    (global_config -> util -> pathman -> wp_wrapper -> global_config).'''
+    try:
+        import wpe.global_config as wpe_global_config
+        return str(wpe_global_config.GlobalConfig().get(
+            wpe_global_config.ConfigKey.REMOTE_BUILD_AUTH_TOKEN) or '')
+    except Exception:
+        return ''
 # A full-repo snapshot minus .git/ is far below chunked-upload sizes; one
 # generous timeout covers slow links without any retry logic.
 UPLOAD_TIMEOUT_SECONDS = 600
@@ -224,15 +239,23 @@ def _landing_detail(response, payload):
     return (response.text or '<empty body>').strip()[:500] or '<empty body>'
 
 
-def upload_snapshot(root, host, port=DEFAULT_PORT, timeout=UPLOAD_TIMEOUT_SECONDS):
+def upload_snapshot(root, host, port=DEFAULT_PORT, timeout=UPLOAD_TIMEOUT_SECONDS,
+                    auth_token=None):
     '''Snapshot `root`, multipart-POST the ZIP to http://host:port/upload and
     return the project root landed on the build machine (the agent-generated
     `remote_...` directory to pass as `root` to /premake and /build).
+
+    auth_token: the shared secret the agent expects as `Authorization: Bearer
+    <token>`; None (default) reads it from the wpe GlobalConfig
+    (`remote-build-auth-token`), empty string sends no header.
 
     Raises LocalPackagingError (zip creation failed on this machine),
     TransportError (agent unreachable) or LandingError (agent answered but
     did not land the upload: HTTP error code or succeeded=False).'''
     url = f'http://{host}:{port}/upload'
+    if auth_token is None:
+        auth_token = default_auth_token()
+    headers = {AUTH_HEADER: f'Bearer {auth_token}'} if auth_token else {}
     warn_dirty_worktree(root)
     # The snapshot lives in the system temp dir (outside `root`, so it never
     # ends up inside itself) and is removed whether the upload succeeds or not.
@@ -256,6 +279,7 @@ def upload_snapshot(root, host, port=DEFAULT_PORT, timeout=UPLOAD_TIMEOUT_SECOND
                     url,
                     data=data,
                     files={UPLOAD_FILE_FIELD: (UPLOAD_FILE_NAME, zip_file, 'application/zip')},
+                    headers=headers,
                     timeout=timeout,
                 )
         except requests.RequestException as e:

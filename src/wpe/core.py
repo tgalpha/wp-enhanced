@@ -355,7 +355,10 @@ def start_build_agent(args):
             'Configure it either with the CLI argument `wpe ba --remote-root <dir>` '
             'or with `wpe config set remote-build-root <dir>`.'
         )
-    build_agent = BuildAgent(remote_root=remote_root, keep=keep)
+    # Empty token = open access (backward compatible); set `wpe config set
+    # remote-build-auth-token <token>` on BOTH the agent and the client machine.
+    auth_token = config.get(ConfigKey.REMOTE_BUILD_AUTH_TOKEN) or ''
+    build_agent = BuildAgent(remote_root=remote_root, keep=keep, auth_token=auth_token)
     build_agent.start(args.port)
 
 

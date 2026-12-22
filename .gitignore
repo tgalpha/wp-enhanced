@@ -42,3 +42,8 @@ poetry/core/*
 
 temp
 .scratch/.draft-batches.json
+
+# local auth agent token (never commit)
+.auth/
+.env
+.env.*

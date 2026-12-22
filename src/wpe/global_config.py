@@ -11,6 +11,10 @@ class ConfigKey:
     USE_WSL_FOR_LINUX = 'use-wsl-for-linux'
     REMOTE_BUILD_ROOT = 'remote-build-root'
     REMOTE_BUILD_KEEP = 'remote-build-keep'
+    # Shared secret the build agent requires on every request (Authorization:
+    # Bearer <token>). Empty (default) keeps the agent open for backward
+    # compatibility; set it on both ends (`wpe config set`) to enable.
+    REMOTE_BUILD_AUTH_TOKEN = 'remote-build-auth-token'
 
 
 @util.SingletonDecorator
@@ -21,6 +25,7 @@ class GlobalConfig:
         # set() passes str values through _convert_value_type, get()/list() show a plain string.
         ConfigKey.REMOTE_BUILD_ROOT: '',
         ConfigKey.REMOTE_BUILD_KEEP: 3,
+        ConfigKey.REMOTE_BUILD_AUTH_TOKEN: '',
     }
 
     def __init__(self):

@@ -29,10 +29,17 @@ _repo_url = '' # YOUR_REPO_URL_HERE (git chain only, e.g. git@github.com:foo/bar
 WPE_PARALLEL_WITH = ['build']
 
 
+def _auth_headers() -> dict:
+    # Shared secret for the build agent (`wpe config set remote-build-auth-token`);
+    # empty (default) keeps the agent open.
+    token = upload_client.default_auth_token()
+    return {'Authorization': f'Bearer {token}'} if token else {}
+
+
 def rpc_call(method: str, args: dict):
     logging.info(f'RPC call: {method} with args: {args}')
     response = requests.post(f'http://{_build_agent_host}:{_build_agent_port}/{method}',
-                             json=args)
+                             json=args, headers=_auth_headers())
     response_json = response.json()
     if response.status_code != 200 or not response_json['succeeded']:
         raise RuntimeError(pformat(response_json, width=160, sort_dicts=False))
@@ -75,6 +82,7 @@ def sync_project_root_archive(proj_root):
     # archive chain: snapshot the local worktree as-is (wpe ul prints a note
     # when it is dirty but does not block) and let the agent land it; the
     # returned root is the agent-generated remote_<timestamp> directory.
+    # upload_snapshot reads the auth token from the GlobalConfig by itself.
     return upload_client.upload_snapshot(root=proj_root,
                                          host=_build_agent_host,
                                          port=_build_agent_port)

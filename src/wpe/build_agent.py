@@ -1,3 +1,4 @@
+import hmac
 import os
 import os.path as osp
 import re
@@ -84,16 +85,32 @@ class _CommandResult:
                 'stderr': self.stderr}
 
 class BuildAgent:
-    def __init__(self, remote_root: str = '', keep: int = 3):
+    def __init__(self, remote_root: str = '', keep: int = 3, auth_token: str = ''):
         # `remote_root`/`keep` are wired up by ticket #01 (CLI --remote-root/--keep
         # and GlobalConfig keys); defaults keep the agent runnable standalone.
         self.remote_root = remote_root
         self.keep = keep
+        # Shared secret required on every request as `Authorization: Bearer <token>`;
+        # empty keeps the agent open (backward compatibility). Compared with
+        # hmac.compare_digest to avoid leaking the token through timing.
+        self.auth_token = auth_token
         self._app = Flask('BuildAgent', static_folder=None)
+
+    def _check_auth(self):
+        '''Reject non-matching requests with 401 when an auth token is set.
+        Registered before every route; open access while the token is unset.'''
+        if not self.auth_token:
+            return None
+        header = request.headers.get('Authorization', '')
+        scheme, _, credential = header.partition(' ')
+        if scheme.lower() != 'bearer' or not hmac.compare_digest(credential.strip(), self.auth_token):
+            return jsonify({'succeeded': False, 'error': 'unauthorized'}), 401
+        return None
 
     def start(self, port: int):
         # Configuration (remote_root/keep) is injected only via __init__
         # (CLI --remote-root/--keep + GlobalConfig keys; see core.start_build_agent).
+        self._app.before_request(self._check_auth)
         self._app.add_url_rule('/git_sync', 'git_sync', self.git_sync, methods=['POST'])
         self._app.add_url_rule('/premake', 'premake', self.premake, methods=['POST'])
         self._app.add_url_rule('/build', 'build', self.build, methods=['POST'])
