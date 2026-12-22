@@ -33,8 +33,12 @@ def default_auth_token():
     Empty (default) sends no auth header: the agent stays open unless the
     operator sets the same token on both ends. GlobalConfig is imported
     lazily: importing it at module top level would be circular
-    (global_config -> util -> pathman -> wp_wrapper -> global_config).'''
+    (global_config -> util -> pathman -> wp_wrapper -> global_config), so
+    wpe.util is imported FIRST to drive that cycle to completion; without
+    it the global_config import fails inside the broad except below and
+    silently degrades to no-auth (a real 401 on a token-checked agent).'''
     try:
+        import wpe.util  # noqa: F401  (completes the import cycle above)
         import wpe.global_config as wpe_global_config
         return str(wpe_global_config.GlobalConfig().get(
             wpe_global_config.ConfigKey.REMOTE_BUILD_AUTH_TOKEN) or '')
