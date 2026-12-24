@@ -243,6 +243,36 @@ def _landing_detail(response, payload):
     return (response.text or '<empty body>').strip()[:500] or '<empty body>'
 
 
+def _auth_headers(auth_token):
+    '''Authorization headers for the agent; None (default) reads the shared
+    secret from the wpe GlobalConfig, empty string sends no header.'''
+    if auth_token is None:
+        auth_token = default_auth_token()
+    return {AUTH_HEADER: f'Bearer {auth_token}'} if auth_token else {}
+
+
+def agent_rpc(method, args, host, port=DEFAULT_PORT, timeout=600,
+              auth_token=None):
+    '''POST JSON to the agent's /<method> route (premake/build/git_sync) with
+    the same Authorization: Bearer header upload_snapshot sends, so a
+    token-checked agent accepts the whole remote-build chain. Returns the
+    parsed response body; raises TransportError when the agent is unreachable
+    and RuntimeError when the agent answered but succeeded=False.'''
+    url = f'http://{host}:{port}/{method}'
+    try:
+        response = requests.post(url, json=args, timeout=timeout,
+                                  headers=_auth_headers(auth_token))
+    except requests.RequestException as e:
+        raise TransportError(f'agent unreachable at {url}: {e}') from e
+    try:
+        body = response.json()
+    except ValueError:
+        body = {}
+    if response.status_code != 200 or not body.get('succeeded'):
+        raise RuntimeError(_landing_detail(response, body))
+    return body
+
+
 def upload_snapshot(root, host, port=DEFAULT_PORT, timeout=UPLOAD_TIMEOUT_SECONDS,
                     auth_token=None):
     '''Snapshot `root`, multipart-POST the ZIP to http://host:port/upload and
@@ -257,9 +287,7 @@ def upload_snapshot(root, host, port=DEFAULT_PORT, timeout=UPLOAD_TIMEOUT_SECOND
     TransportError (agent unreachable) or LandingError (agent answered but
     did not land the upload: HTTP error code or succeeded=False).'''
     url = f'http://{host}:{port}/upload'
-    if auth_token is None:
-        auth_token = default_auth_token()
-    headers = {AUTH_HEADER: f'Bearer {auth_token}'} if auth_token else {}
+    headers = _auth_headers(auth_token)
     warn_dirty_worktree(root)
     # The snapshot lives in the system temp dir (outside `root`, so it never
     # ends up inside itself) and is removed whether the upload succeeds or not.
